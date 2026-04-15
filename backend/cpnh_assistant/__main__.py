@@ -6,6 +6,10 @@ import uvicorn
 
 from cpnh_assistant.config import settings
 
+# Pre-import langchain_core in the main thread so that its pydantic.v1 lazy
+# loader runs before any background thread tries to import it (thread-unsafe).
+import langchain_core.documents  # noqa: F401
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
