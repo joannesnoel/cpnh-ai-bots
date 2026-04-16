@@ -28,6 +28,34 @@ def _extract_question(text: str, bot_user_id: str | None = None) -> str:
     return text.strip()
 
 
+async def _fetch_thread_history(
+    client, channel: str, thread_ts: str, bot_user_id: str, current_ts: str,
+) -> list[dict[str, str]]:
+    """Fetch prior messages in a Slack thread and return as OpenAI message dicts."""
+    result = await client.conversations_replies(
+        channel=channel, ts=thread_ts, limit=50,
+    )
+    messages = result.get("messages", [])
+
+    history: list[dict[str, str]] = []
+    for msg in messages:
+        # Skip the current message (we send it separately) and bot "thinking" placeholders
+        if msg.get("ts") == current_ts:
+            continue
+        text = (msg.get("text") or "").strip()
+        if not text:
+            continue
+
+        if msg.get("bot_id") or msg.get("user") == bot_user_id:
+            history.append({"role": "assistant", "content": text})
+        else:
+            cleaned = _extract_question(text, bot_user_id)
+            if cleaned:
+                history.append({"role": "user", "content": cleaned})
+
+    return history
+
+
 async def handle_mention(event: dict, say, client) -> None:
     """Handle when the bot is mentioned in a channel."""
     text = event.get("text", "")
@@ -53,8 +81,14 @@ async def handle_mention(event: dict, say, client) -> None:
     )
 
     try:
+        history = await _fetch_thread_history(
+            client, event["channel"], thread_ts, bot_user_id, event["ts"],
+        )
+
         response = await ask_question(
-            question, session_factory=_get_slack_session_factory()
+            question,
+            session_factory=_get_slack_session_factory(),
+            conversation_history=history,
         )
 
         await client.chat_update(
@@ -85,6 +119,10 @@ async def handle_dm(event: dict, say, client) -> None:
     if not text:
         return
 
+    # Get bot user ID for history parsing
+    auth = await client.auth_test()
+    bot_user_id = auth["user_id"]
+
     thinking = await say(
         text="Looking into this...",
         blocks=format_processing(),
@@ -92,8 +130,14 @@ async def handle_dm(event: dict, say, client) -> None:
     )
 
     try:
+        history = await _fetch_thread_history(
+            client, event["channel"], thread_ts, bot_user_id, event["ts"],
+        )
+
         response = await ask_question(
-            text, session_factory=_get_slack_session_factory()
+            text,
+            session_factory=_get_slack_session_factory(),
+            conversation_history=history,
         )
 
         await client.chat_update(

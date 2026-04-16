@@ -15,22 +15,21 @@ from cpnh_assistant.rag.vectorstore import similarity_search
 
 logger = logging.getLogger(__name__)
 
-RAG_PROMPT_TEMPLATE = """\
-You are a scientific research assistant for Cornell-CPNH. Answer the question \
-based on the following context extracted from scientific literature.
+RAG_SYSTEM_PROMPT = """\
+You are a scientific research assistant for Cornell-CPNH. Answer questions \
+based on context extracted from scientific literature.
 
 Guidelines:
 - Be precise and cite specific findings from the context.
 - If the context doesn't contain enough information, say so clearly.
 - When relevant, mention which document or section the information comes from.
-- Use clear, academic language appropriate for researchers.
+- Use clear, academic language appropriate for researchers."""
+
+RAG_CONTEXT_TEMPLATE = """\
+Use the following context extracted from scientific literature to answer the question.
 
 Context:
-{context}
-
-Question: {question}
-
-Answer:"""
+{context}"""
 
 
 @dataclass
@@ -55,6 +54,7 @@ async def ask_question(
     top_k: int = 5,
     document_ids: list[str] | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    conversation_history: list[dict[str, str]] | None = None,
 ) -> RAGResponse:
     """Ask a question against the indexed documents.
 
@@ -62,6 +62,8 @@ async def ask_question(
     Fully async — no event loop conflicts.
 
     Pass session_factory when calling from a non-default event loop (e.g. the Slack bot).
+    Pass conversation_history as a list of {"role": ..., "content": ...} dicts
+    to enable multi-turn conversation.
     """
     logger.info("Processing question: %s", question[:100])
 
@@ -98,14 +100,23 @@ async def ask_question(
             sources=[],
         )
 
-    # Build prompt and call OpenAI
+    # Build messages for OpenAI
     context = _format_context(sources)
-    prompt = RAG_PROMPT_TEMPLATE.format(context=context, question=question)
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": RAG_SYSTEM_PROMPT},
+        {"role": "system", "content": RAG_CONTEXT_TEMPLATE.format(context=context)},
+    ]
+
+    # Include prior conversation turns so the model has thread context
+    if conversation_history:
+        messages.extend(conversation_history)
+
+    messages.append({"role": "user", "content": question})
 
     client = AsyncOpenAI(api_key=settings.openai_api_key)
     response = await client.chat.completions.create(
         model=settings.openai_model,
-        messages=[{"role": "user", "content": prompt}],
+        messages=messages,
         temperature=0,
     )
 
